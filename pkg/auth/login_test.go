@@ -174,6 +174,8 @@ func TestOpenSystemBrowser_RejectsNonHTTPSchemes(t *testing.T) {
 		"-aCalculator",
 		"ftp://example.com/auth",
 		"http://",
+		"https://api.towardstrust.io/v1/auth\nmalicious",
+		"https://api.towardstrust.io/v1/auth evil",
 	}
 	for _, raw := range badURLs {
 		if err := OpenSystemBrowser(raw); err == nil {
@@ -182,5 +184,12 @@ func TestOpenSystemBrowser_RejectsNonHTTPSchemes(t *testing.T) {
 	}
 	if clean, err := validateBrowserURL("https://api.towardstrust.io/v1/auth/cli/oauth/authorize?state=123"); err != nil || clean == "" {
 		t.Fatalf("expected https browser URL to pass validation, got err=%v", err)
+	}
+	if _, err := RunBrowserLogin(context.Background(), BrowserLoginOptions{
+		APIURL:     "https://api.towardstrust.io",
+		SiteOrigin: "http://towardstrust.io",
+		NoBrowser:  true,
+	}); err == nil || !strings.Contains(err.Error(), "invalid site origin") {
+		t.Fatalf("expected non-loopback http:// SiteOrigin to be rejected, got %v", err)
 	}
 }

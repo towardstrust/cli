@@ -38,12 +38,13 @@ func (e *APIError) Error() string {
 	if e == nil {
 		return ""
 	}
-	msg := strings.TrimSpace(e.Message)
+	msg := render.Sanitize(strings.TrimSpace(e.Message))
 	if msg == "" {
 		msg = http.StatusText(e.StatusCode)
 	}
-	if e.Code != "" && e.Code != "bad_request" && e.Code != "unauthorized" && e.Code != "forbidden" && e.Code != "not_found" {
-		return fmt.Sprintf("HTTP %d (%s): %s", e.StatusCode, e.Code, msg)
+	code := render.Sanitize(strings.TrimSpace(e.Code))
+	if code != "" && code != "bad_request" && code != "unauthorized" && code != "forbidden" && code != "not_found" {
+		return fmt.Sprintf("HTTP %d (%s): %s", e.StatusCode, code, msg)
 	}
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, msg)
 }
@@ -115,6 +116,18 @@ func defaultHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout:   45 * time.Second,
 		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 HTTP redirects")
+			}
+			if len(via) > 0 {
+				orig := via[0].URL
+				if !strings.EqualFold(req.URL.Scheme, orig.Scheme) || !strings.EqualFold(req.URL.Host, orig.Host) {
+					return fmt.Errorf("refusing cross-origin HTTP redirect from %s://%s to %s://%s", orig.Scheme, orig.Host, req.URL.Scheme, req.URL.Host)
+				}
+			}
+			return nil
+		},
 	}
 }
 
@@ -447,6 +460,47 @@ func (c *Client) ExchangeAuthCode(ctx context.Context, baseURL, code, codeVerifi
 	return out, nil
 }
 
+func (c *Client) ExchangeRefreshToken(ctx context.Context, baseURL, refreshToken string) (TokenExchangeResponse, error) {
+	var cleanBase string
+	var err error
+	if strings.TrimSpace(baseURL) != "" {
+		cleanBase, err = config.ValidateBaseURL(baseURL)
+	} else {
+		cleanBase, err = c.ResolveBaseURL()
+	}
+	if err != nil {
+		return TokenExchangeResponse{}, err
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", strings.TrimSpace(refreshToken))
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cleanBase+OAuthTokenPath, strings.NewReader(form.Encode()))
+	if err != nil {
+		return TokenExchangeResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", c.userAgent)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return TokenExchangeResponse{}, fmt.Errorf("exchange refresh token: %w", err)
+	}
+	defer resp.Body.Close()
+
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		return TokenExchangeResponse{}, parseHTTPFailure(resp.StatusCode, rawBody)
+	}
+
+	var out TokenExchangeResponse
+	if err := json.Unmarshal(rawBody, &out); err != nil || strings.TrimSpace(out.AccessToken) == "" {
+		return TokenExchangeResponse{}, errors.New("invalid token refresh response from server")
+	}
+	return out, nil
+}
+
 type RequestOptions struct {
 	Method   string
 	Path     string
@@ -567,14 +621,10 @@ func (c *Client) doBytesInternal(ctx context.Context, opts RequestOptions, retri
 func (c *Client) performInteractiveStepUp(ctx context.Context, canRefresh bool) error {
 	fmt.Fprintln(c.errOut, "Step-up verification required (15-minute window). Sending 6-letter verification code to your email...")
 	var sendResp struct {
-		Status  string `json:"status"`
-		DevCode string `json:"devCode,omitempty"`
+		Status string `json:"status"`
 	}
 	if err := c.PostJSON(ctx, "/v1/auth/verify-email/send", nil, map[string]any{}, &sendResp); err != nil {
 		return err
-	}
-	if sendResp.DevCode != "" {
-		fmt.Fprintf(c.errOut, "Local dev code: %s\n", sendResp.DevCode)
 	}
 	fmt.Fprint(c.errOut, "Enter 6-letter verification code: ")
 	reader := bufio.NewReader(c.in)
@@ -588,8 +638,7 @@ func (c *Client) performInteractiveStepUp(ctx context.Context, canRefresh bool) 
 	}
 
 	var confirmResp struct {
-		Status   string `json:"status"`
-		DevToken string `json:"devToken,omitempty"`
+		Status string `json:"status"`
 	}
 	if err := c.PostJSON(ctx, "/v1/auth/verify-email/confirm", nil, map[string]any{
 		"code":   code,
@@ -600,19 +649,6 @@ func (c *Client) performInteractiveStepUp(ctx context.Context, canRefresh bool) 
 	if canRefresh {
 		if _, _, rErr := c.resolveBearerToken(ctx, true); rErr != nil {
 			return rErr
-		}
-	} else if confirmResp.DevToken != "" && c.store != nil {
-		c.mu.Lock()
-		var saveErr error
-		if prof, ok := c.store.GetProfile(c.profileName); ok && prof.StaticToken == "" {
-			prof.AccessToken = confirmResp.DevToken
-			c.store.SetProfile(c.profileName, prof, false)
-			saveErr = c.store.Save()
-		}
-		c.mu.Unlock()
-		if saveErr != nil {
-			fmt.Fprintf(c.errOut, "warning: failed to persist step-up session token to %s: %v\n", c.store.Path(), saveErr)
-			return fmt.Errorf("persist step-up session token to %s: %w", c.store.Path(), saveErr)
 		}
 	}
 	return nil
@@ -694,25 +730,25 @@ func parseHTTPFailure(status int, rawBody []byte) error {
 		Message          string         `json:"message"`
 	}
 	if json.Unmarshal(rawBody, &payload) == nil {
-		apiErr.Code = strings.TrimSpace(payload.Code)
+		apiErr.Code = render.Sanitize(strings.TrimSpace(payload.Code))
 		apiErr.Params = payload.Params
 		switch ev := payload.Error.(type) {
 		case string:
 			if payload.ErrorDescription != "" {
 				if apiErr.Code == "" {
-					apiErr.Code = strings.TrimSpace(ev)
+					apiErr.Code = render.Sanitize(strings.TrimSpace(ev))
 				}
-				apiErr.Message = strings.TrimSpace(payload.ErrorDescription)
+				apiErr.Message = render.Truncate(payload.ErrorDescription, 240)
 			} else {
-				apiErr.Message = strings.TrimSpace(ev)
+				apiErr.Message = render.Truncate(ev, 240)
 			}
 		case map[string]any:
 			if msg, ok := ev["message"].(string); ok {
-				apiErr.Message = strings.TrimSpace(msg)
+				apiErr.Message = render.Truncate(msg, 240)
 			}
 		}
 		if apiErr.Message == "" && payload.Message != "" {
-			apiErr.Message = strings.TrimSpace(payload.Message)
+			apiErr.Message = render.Truncate(payload.Message, 240)
 		}
 	}
 	if apiErr.Message == "" {

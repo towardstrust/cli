@@ -72,7 +72,7 @@ func Run(ctx context.Context, rawArgs []string, deps RuntimeDeps) int {
 
 	gOpts, remArgs, gErr := extractGlobalOptions(rawArgs)
 	if gErr != nil {
-		fmt.Fprintf(deps.ErrOut, "error: %v\n", gErr)
+		fmt.Fprintf(deps.ErrOut, "error: %s\n", render.SanitizeMultiline(gErr.Error()))
 		return 2
 	}
 
@@ -110,7 +110,7 @@ func Run(ctx context.Context, rawArgs []string, deps RuntimeDeps) int {
 				Profiles:      make(map[string]config.Profile),
 			}
 		} else {
-			fmt.Fprintf(deps.ErrOut, "error: %v\n", loadErr)
+			fmt.Fprintf(deps.ErrOut, "error: %s\n", render.SanitizeMultiline(loadErr.Error()))
 			return 1
 		}
 	}
@@ -238,10 +238,10 @@ func Run(ctx context.Context, rawArgs []string, deps RuntimeDeps) int {
 		}
 		var usageErr *UsageError
 		if errors.As(err, &usageErr) {
-			fmt.Fprintf(deps.ErrOut, "error: %s\n", usageErr.Message)
+			fmt.Fprintf(deps.ErrOut, "error: %s\n", render.SanitizeMultiline(usageErr.Message))
 			return 2
 		}
-		fmt.Fprintf(deps.ErrOut, "error: %v\n", err)
+		fmt.Fprintf(deps.ErrOut, "error: %s\n", render.SanitizeMultiline(err.Error()))
 		return 1
 	}
 	return 0

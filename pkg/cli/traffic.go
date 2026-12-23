@@ -369,7 +369,7 @@ func (a *App) runWorkspaceHealth(ctx context.Context, args []string) error {
 		if cleanDom := strings.ToLower(strings.TrimSpace(domainFilter)); cleanDom != "" {
 			domTP, ok := resp.Domains[cleanDom]
 			if !ok {
-				return fmt.Errorf("domain %q not found in organization #%d catalog (%s)", cleanDom, orgID, strings.Join(resp.DomainCatalog, ", "))
+				return fmt.Errorf("domain %q not found in organization #%d catalog (%s)", cleanDom, orgID, render.Sanitize(strings.Join(resp.DomainCatalog, ", ")))
 			}
 			tp = domTP
 			title = fmt.Sprintf("Live Edge Throughput — %s", cleanDom)
@@ -612,9 +612,9 @@ func (a *App) runDomainRequestsList(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(a.Deps.Out, "%s — %s (%d identities on %s)\n\n",
 			a.Printer.Bold(dom.Hostname()),
-			strings.ToUpper(resp.Subscription),
+			render.Sanitize(strings.ToUpper(resp.Subscription)),
 			len(resp.Items),
-			resp.Day,
+			render.Sanitize(resp.Day),
 		)
 		if len(resp.Items) == 0 {
 			fmt.Fprintln(a.Deps.Out, "No identity requests recorded for this window.")
@@ -640,7 +640,7 @@ func (a *App) runDomainRequestsList(ctx context.Context, args []string) error {
 		if a.JSONOutput {
 			return a.Printer.WriteJSON(resp)
 		}
-		fmt.Fprintf(a.Deps.Out, "%s (%d assessments on %s)\n\n", a.Printer.Bold(dom.Hostname()), len(resp.Items), resp.Day)
+		fmt.Fprintf(a.Deps.Out, "%s (%d assessments on %s)\n\n", a.Printer.Bold(dom.Hostname()), len(resp.Items), render.Sanitize(resp.Day))
 		if len(resp.Items) == 0 {
 			fmt.Fprintln(a.Deps.Out, "No assessment requests recorded for this window.")
 			return nil
@@ -682,7 +682,7 @@ func (a *App) runDomainRequestsList(ctx context.Context, args []string) error {
 		if a.JSONOutput {
 			return a.Printer.WriteJSON(resp)
 		}
-		fmt.Fprintf(a.Deps.Out, "%s (%d CVE / exploit matches on %s)\n\n", a.Printer.Bold(dom.Hostname()), len(resp.Items), resp.Day)
+		fmt.Fprintf(a.Deps.Out, "%s (%d CVE / exploit matches on %s)\n\n", a.Printer.Bold(dom.Hostname()), len(resp.Items), render.Sanitize(resp.Day))
 		if len(resp.Items) == 0 {
 			fmt.Fprintln(a.Deps.Out, "No CVE security events recorded for this window.")
 			return nil
@@ -763,7 +763,7 @@ func (a *App) followDomainIdentities(ctx context.Context, host, endpointPath str
 	seen := make(map[uint64]struct{})
 	first := true
 	if !a.JSONOutput {
-		fmt.Fprintf(a.Deps.ErrOut, "Live-tailing %s (Ctrl+C to stop)...\n", host)
+		fmt.Fprintf(a.Deps.ErrOut, "Live-tailing %s (Ctrl+C to stop)...\n", render.Sanitize(host))
 	}
 	for {
 		var resp struct {
@@ -771,6 +771,15 @@ func (a *App) followDomainIdentities(ctx context.Context, host, endpointPath str
 		}
 		if err := a.Client.GetJSON(ctx, endpointPath, buildQuery(true), &resp); err != nil {
 			return err
+		}
+		if len(seen) > 10000 {
+			pruned := make(map[uint64]struct{}, len(resp.Items)*2)
+			for _, cur := range resp.Items {
+				if _, already := seen[cur.ID]; already {
+					pruned[cur.ID] = struct{}{}
+				}
+			}
+			seen = pruned
 		}
 		for i := len(resp.Items) - 1; i >= 0; i-- {
 			it := resp.Items[i]

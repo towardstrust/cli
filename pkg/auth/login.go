@@ -4,6 +4,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/towardstrust/cli/pkg/client"
 	"github.com/towardstrust/cli/pkg/config"
+	"github.com/towardstrust/cli/pkg/render"
 )
 
 const (
@@ -84,10 +86,17 @@ func RunBrowserLogin(ctx context.Context, opts BrowserLoginOptions) (config.Prof
 	if err != nil {
 		return config.Profile{}, err
 	}
-	siteOrigin := config.NormalizeBaseURL(opts.SiteOrigin)
-	clientName := strings.TrimSpace(opts.ClientName)
+	var siteOrigin string
+	if strings.TrimSpace(opts.SiteOrigin) != "" {
+		var sErr error
+		siteOrigin, sErr = config.ValidateBaseURL(opts.SiteOrigin)
+		if sErr != nil {
+			return config.Profile{}, fmt.Errorf("invalid site origin: %w", sErr)
+		}
+	}
+	clientName := render.Sanitize(strings.TrimSpace(opts.ClientName))
 	if clientName == "" {
-		clientName = DefaultClientName()
+		clientName = render.Sanitize(DefaultClientName())
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -125,6 +134,10 @@ func RunBrowserLogin(ctx context.Context, opts BrowserLoginOptions) (config.Prof
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       5 * time.Second,
+		MaxHeaderBytes:    16 << 10,
 	}
 	go func() {
 		_ = srv.Serve(ln)
@@ -171,12 +184,13 @@ func RunBrowserLogin(ctx context.Context, opts BrowserLoginOptions) (config.Prof
 	}
 
 	if cb.errCode != "" {
+		safeCode := render.Truncate(cb.errCode, 80)
 		if cb.errDetail != "" {
-			return config.Profile{}, fmt.Errorf("authorization rejected (%s): %s", cb.errCode, cb.errDetail)
+			return config.Profile{}, fmt.Errorf("authorization rejected (%s): %s", safeCode, render.Truncate(cb.errDetail, 240))
 		}
-		return config.Profile{}, fmt.Errorf("authorization rejected: %s", cb.errCode)
+		return config.Profile{}, fmt.Errorf("authorization rejected: %s", safeCode)
 	}
-	if cb.state != expectedState {
+	if !constantTimeStateEqual(cb.state, expectedState) {
 		return config.Profile{}, errors.New("OAuth state mismatch in callback")
 	}
 	if cb.code == "" {
@@ -233,7 +247,7 @@ func newLoopbackCallbackMux(expectedState string, resultCh chan<- callbackPayloa
 			errDetail: strings.TrimSpace(q.Get("error_description")),
 		}
 
-		if expectedState == "" || res.state != expectedState {
+		if expectedState == "" || !constantTimeStateEqual(res.state, expectedState) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, buildCallbackHTML(false, "State mismatch while completing CLI authorization."))
 			return
@@ -259,13 +273,23 @@ func newLoopbackCallbackMux(expectedState string, resultCh chan<- callbackPayloa
 	return mux
 }
 
+func constantTimeStateEqual(a, b string) bool {
+	if len(a) == 0 || len(a) != len(b) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 func validateBrowserURL(targetURL string) (string, error) {
 	trimmed := strings.TrimSpace(targetURL)
+	if strings.IndexFunc(trimmed, func(r rune) bool { return r <= 0x20 || r == 0x7f }) >= 0 {
+		return "", fmt.Errorf("refusing to open browser URL containing control or whitespace characters")
+	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		return "", fmt.Errorf("refusing to open non-HTTP(S) browser URL %q", targetURL)
 	}
-	return trimmed, nil
+	return parsed.String(), nil
 }
 
 func OpenSystemBrowser(targetURL string) error {
@@ -300,13 +324,9 @@ func buildCallbackHTML(ok bool, message string) string {
 	if !ok {
 		title = "CLI Authorization Failed — TowardsTrust"
 		pill = "Authorization incomplete"
-		pillBg := "#fdecec"
-		_ = pillBg
+		pillBg = "#fdecec"
 		pillFg = "#9b1c1c"
 		heading = "Unable to Authorize tt CLI"
-	}
-	if !ok {
-		pillBg = "#fdecec"
 	}
 	return fmt.Sprintf(`<!doctype html>
 <html lang="en">

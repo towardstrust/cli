@@ -163,17 +163,42 @@ func (a *App) runLogin(ctx context.Context, args []string) error {
 			HTTPClient:           a.Deps.HTTPClient,
 			NonInteractive:       true,
 		})
+		prof := config.Profile{
+			APIURL:     validatedURL,
+			SiteOrigin: siteOrigin,
+		}
+		if strings.HasPrefix(staticTok, "tt_cli_rt_") {
+			exchanged, exErr := probeCli.ExchangeRefreshToken(ctx, validatedURL, staticTok)
+			if exErr != nil {
+				return fmt.Errorf("verify refresh token against %s: %w", validatedURL, exErr)
+			}
+			expSec := exchanged.ExpiresIn
+			if expSec <= 0 {
+				expSec = 3600
+			}
+			rt := staticTok
+			if strings.TrimSpace(exchanged.RefreshToken) != "" {
+				rt = strings.TrimSpace(exchanged.RefreshToken)
+			}
+			prof.AccessToken = strings.TrimSpace(exchanged.AccessToken)
+			prof.RefreshToken = rt
+			prof.ExpiresAt = time.Now().UTC().Add(time.Duration(expSec) * time.Second)
+			probeCli = client.New(client.Options{
+				APIURLOverride:       validatedURL,
+				TokenOverride:        prof.AccessToken,
+				FallbackTokenEnvVars: a.Deps.FallbackTokenEnvVars,
+				HTTPClient:           a.Deps.HTTPClient,
+				NonInteractive:       true,
+			})
+		} else {
+			prof.StaticToken = staticTok
+		}
 		var who WhoamiResponse
 		if err := probeCli.GetJSON(ctx, "/v1/auth/cli/whoami", nil, &who); err != nil {
 			return fmt.Errorf("verify token against %s: %w", validatedURL, err)
 		}
-		prof := config.Profile{
-			APIURL:      validatedURL,
-			SiteOrigin:  siteOrigin,
-			StaticToken: staticTok,
-			UserID:      who.UserID,
-			Email:       who.Email,
-		}
+		prof.UserID = who.UserID
+		prof.Email = who.Email
 		if len(who.Organizations) == 1 {
 			prof.DefaultOrgID = who.Organizations[0].ID
 		}

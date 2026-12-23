@@ -19,13 +19,12 @@ import (
 )
 
 type WorkspaceDomainItem struct {
-	ID            int64  `json:"id"`
-	CustomerID    int64  `json:"customerId"`
-	CustomerName  string `json:"customerName,omitempty"`
-	Domain        string `json:"domain"`
-	Verified      bool   `json:"verified"`
-	HotPathRegion string `json:"hotPathRegion,omitempty"`
-	Config        struct {
+	ID           int64  `json:"id"`
+	CustomerID   int64  `json:"customerId"`
+	CustomerName string `json:"customerName,omitempty"`
+	Domain       string `json:"domain"`
+	Verified     bool   `json:"verified"`
+	Config       struct {
 		Host               string   `json:"host"`
 		Compliance         string   `json:"compliance"`
 		Output             string   `json:"output"`

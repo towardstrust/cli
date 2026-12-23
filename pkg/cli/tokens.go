@@ -229,7 +229,7 @@ func (a *App) runTokenRevoke(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.Deps.Out, "%s Revoked workspace API token #%d (%s…).\n",
 		a.Printer.Green("✓"),
 		resp.Token.ID,
-		resp.Token.TokenPrefix,
+		render.Sanitize(resp.Token.TokenPrefix),
 	)
 	return nil
 }

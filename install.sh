@@ -28,7 +28,7 @@ case "${uname_m}" in
 esac
 
 if [ "${VERSION}" = "latest" ]; then
-  TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | tr ',' '\n' | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -z "${TAG}" ]; then
     echo "error: unable to resolve latest release tag from GitHub (${REPO})" >&2
     exit 1
@@ -39,6 +39,19 @@ else
     *)  TAG="v${VERSION}" ;;
   esac
 fi
+
+case "${TAG}" in
+  v*[!0-9A-Za-z._-]*|v|""|*..*|*/*)
+    echo "error: invalid release tag '${TAG}'" >&2
+    exit 1
+    ;;
+  v[0-9]*)
+    ;;
+  *)
+    echo "error: unexpected release tag format '${TAG}'" >&2
+    exit 1
+    ;;
+esac
 
 VER_NUM="${TAG#v}"
 ARCHIVE="tt_${VER_NUM}_${GOOS}_${GOARCH}.tar.gz"
@@ -51,18 +64,22 @@ echo "Downloading tt ${TAG} (${GOOS}/${GOARCH})..."
 curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
 curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${TMP_DIR}/SHA256SUMS"
 
-EXPECTED_SHA="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*"f {print $1}' "${TMP_DIR}/SHA256SUMS" | head -n 1)"
-if [ -z "${EXPECTED_SHA}" ]; then
-  echo "error: ${ARCHIVE} not found in SHA256SUMS" >&2
-  exit 1
-fi
+EXPECTED_SHA="$(awk -v f="${ARCHIVE}" '$2 == f || $2 == "*"f {print tolower($1)}' "${TMP_DIR}/SHA256SUMS" | head -n 1)"
+case "${EXPECTED_SHA}" in
+  [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+    ;;
+  *)
+    echo "error: valid 64-char SHA-256 for ${ARCHIVE} not found in SHA256SUMS" >&2
+    exit 1
+    ;;
+esac
 
 if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{print tolower($1)}')"
 elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+  ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print tolower($1)}')"
 else
-  ACTUAL_SHA="$(openssl dgst -sha256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $NF}')"
+  ACTUAL_SHA="$(openssl dgst -sha256 "${TMP_DIR}/${ARCHIVE}" | awk '{print tolower($NF)}')"
 fi
 
 if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
@@ -70,7 +87,7 @@ if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
   exit 1
 fi
 
-tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}"
+tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}" tt
 
 INSTALL_DIR="${TT_INSTALL_DIR:-}"
 if [ -z "${INSTALL_DIR}" ]; then

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/towardstrust/cli/pkg/client"
 	"github.com/towardstrust/cli/pkg/config"
 )
 
@@ -321,6 +322,92 @@ func newMockPublicMux(t *testing.T) (*http.ServeMux, *int) {
 	})
 
 	return mux, refreshCalls
+}
+
+func TestPublicCLI_SecurityHardening_RedirectsSanitizationAndRefreshLogin(t *testing.T) {
+	mux, refreshCalls := newMockPublicMux(t)
+	mux.HandleFunc("/v1/domains/evil.example/health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"code":"bad_domain\u001b]52;c;cHdu\u0007","error":"Invalid host \u001b[2J\u001b]0;spoof\u0007evil.example"}`)
+	})
+
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "evil.attacker.example" {
+			t.Fatalf("HTTP client followed cross-origin redirect to %s (Authorization=%q)", r.URL.String(), r.Header.Get("Authorization"))
+		}
+		if r.URL.Path == "/v1/redirect-cross-origin" {
+			hdr := make(http.Header)
+			hdr.Set("Location", "https://evil.attacker.example/collect")
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    r,
+			}, nil
+		}
+		rec := &responseBuffer{header: make(http.Header)}
+		mux.ServeHTTP(rec, r)
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		return &http.Response{
+			StatusCode: rec.status,
+			Header:     rec.header,
+			Body:       io.NopCloser(bytes.NewReader(rec.body.Bytes())),
+			Request:    r,
+		}, nil
+	})
+
+	// 1. `tt login --token-stdin` with a `tt_cli_rt_...` refresh token caches AccessToken + rotated RefreshToken
+	// so subsequent commands do NOT hit /v1/auth/cli/oauth/token on every invocation.
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	httpCli := &http.Client{Transport: transport}
+
+	var loginOut, loginErr bytes.Buffer
+	code := Run(context.Background(), []string{"login", "--token-stdin"}, RuntimeDeps{
+		In:         strings.NewReader("tt_cli_rt_valid\n"),
+		Out:        &loginOut,
+		ErrOut:     &loginErr,
+		HTTPClient: httpCli,
+		ConfigPath: cfgPath,
+	})
+	if code != 0 || *refreshCalls != 1 {
+		t.Fatalf("expected login --token-stdin with tt_cli_rt_ to exchange once (code=%d, refreshes=%d): err=%q", code, *refreshCalls, loginErr.String())
+	}
+	savedStore, err := config.LoadFromPath(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadFromPath: %v", err)
+	}
+	prof, ok := savedStore.GetProfile("default")
+	if !ok || prof.StaticToken != "" || prof.AccessToken != "fresh_tok" || prof.RefreshToken != "tt_cli_rt_rotated" {
+		t.Fatalf("expected cached access token + rotated refresh token without staticToken, got %+v", prof)
+	}
+
+	// Subsequent command reuses cached 1h AccessToken with 0 extra /oauth/token calls
+	var whoOut, whoErr bytes.Buffer
+	code = Run(context.Background(), []string{"whoami"}, RuntimeDeps{
+		Out:        &whoOut,
+		ErrOut:     &whoErr,
+		HTTPClient: httpCli,
+		ConfigPath: cfgPath,
+	})
+	if code != 0 || *refreshCalls != 1 {
+		t.Fatalf("expected 0 extra token refreshes on subsequent command, got code=%d refreshes=%d err=%q", code, *refreshCalls, whoErr.String())
+	}
+
+	// 3. JSON API error containing OSC-52 / CSI sequences is sanitized on stderr
+	apiCli := client.New(client.Options{
+		Store:      savedStore,
+		HTTPClient: httpCli,
+	})
+	var dummy map[string]any
+	apiErr := apiCli.GetJSON(context.Background(), "/v1/domains/evil.example/health", nil, &dummy)
+	if apiErr == nil {
+		t.Fatalf("expected error from /v1/domains/evil.example/health")
+	}
+	if strings.ContainsAny(apiErr.Error(), "\x1b\x07") || strings.Contains(apiErr.Error(), "cHdu") {
+		t.Fatalf("APIError.Error() leaked terminal escape sequence: %q", apiErr.Error())
+	}
 }
 
 func TestPublicCLI_EndToEndCommandsAutoRefreshAndNoAdminCommand(t *testing.T) {
